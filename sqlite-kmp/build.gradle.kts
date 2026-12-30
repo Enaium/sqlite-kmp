@@ -413,9 +413,10 @@ fun registerNativeBuildTasks(targetName: String, cmakeFlags: List<String> = empt
     }
 }
 
-// Cross-compiles the SQLite static archive for a Linux target from macOS using
-// the Kotlin/Native host LLVM toolchain and the Linux GCC sysroot that K/N
-// downloads for Linux targets. Task names match the CMake-based path
+// Builds the SQLite static archive for a Linux target using the Kotlin/Native
+// LLVM toolchain and the Linux GCC sysroot that K/N downloads for Linux
+// targets (on macOS this cross-compiles; on Linux it uses the native host
+// K/N toolchain). Task names match the CMake-based path
 // (buildNative_<target>, build/native/<target>/libsqlite3.a), so cinterop and
 // publication need no special cases.
 fun registerLinuxCrossBuildTasks(targetName: String, triple: String) {
@@ -566,15 +567,12 @@ if (hostOs.isMacOsX) {
         )
     }
 } else if (hostOs.isLinux) {
-    registerNativeBuildTasks("linuxX64")
-    registerNativeBuildTasks(
-        "linuxArm64",
-        listOf(
-            "-DCMAKE_SYSTEM_NAME=Linux",
-            "-DCMAKE_SYSTEM_PROCESSOR=aarch64",
-            "-DCMAKE_C_COMPILER=aarch64-linux-gnu-gcc",
-        ),
-    )
+    // Use K/N's clang + Linux sysroot on Linux hosts too, matching the glibc
+    // baseline of the Kotlin/Native target. Compiling with the host compiler
+    // can emit newer libc references (e.g. fcntl64 against glibc 2.39) that
+    // K/N's target sysroot does not provide at link time.
+    registerLinuxCrossBuildTasks("linuxX64", "x86_64-unknown-linux-gnu")
+    registerLinuxCrossBuildTasks("linuxArm64", "aarch64-unknown-linux-gnu")
     registerNativeBuildTasks(
         "mingwX64",
         listOf(

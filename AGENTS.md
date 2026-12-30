@@ -126,7 +126,9 @@ The build cross-compiles every artifact the current host can produce:
     `build/native/<target>/libsqlite3.a`; the Linux JNI modules cross-compile
     and link `libsqlite_jni.so` using `jni/cross/linux/jni_md.h`. Both depend
     on `:sqlite-kmp:downloadKotlinNativeDistribution` so the Linux sysroots
-    exist before execution;
+    exist before execution. This same path is used on Linux hosts for the
+    Linux targets (not CMake) to keep the archive's glibc references compatible
+    with K/N's target sysroot;
   - Android native klibs and the Android JNI AAR with the Android NDK;
   - `js`/`wasmJs` klibs (Emscripten is only needed for the wasm runtime module
     and web tests).
@@ -135,10 +137,14 @@ The build cross-compiles every artifact the current host can produce:
   (outputs under `sqlite-kmp/build/bin/linux*/debugTest/test.kexe`), but must
   be executed on Linux (e.g. mounted into an Ubuntu 24.04 container, native
   arm64 or `--platform linux/amd64`).
-- **Linux** builds `linuxX64` natively via CMake, cross-compiles `linuxArm64`
-  (`aarch64-linux-gnu-gcc`) and `mingwX64` (`x86_64-w64-mingw32-gcc`), builds
+- **Linux** builds the `linuxX64`/`linuxArm64` SQLite static archives with the
+  same Kotlin/Native clang + Linux sysroot path as macOS (so libc symbols match
+  K/N's target glibc baseline instead of emitting host-only symbols such as
+  `fcntl64`), cross-compiles `mingwX64` (`x86_64-w64-mingw32-gcc`), builds
   Android targets with the NDK, and builds the Linux JNI `.so` files via CMake
-  (including `aarch64-linux-gnu-gcc` cross for arm64).
+  (including `aarch64-linux-gnu-gcc` cross for arm64 when supported by the host).
+  `linuxArm64` klib publication on Linux x64 still requires
+  `aarch64-linux-gnu-gcc` on PATH (`canBuildNativeTarget`).
 - **Windows** builds the Windows JNI DLL with MinGW via CMake; native klibs are
   built on macOS/Linux.
 
