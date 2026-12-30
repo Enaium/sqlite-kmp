@@ -886,9 +886,7 @@ useSystemNode(rootProject)
 // ==================== Publishing (Maven Central) ====================
 mavenPublishing {
     publishToMavenCentral(automaticRelease = true)
-    if (providers.gradleProperty("skipSigning").orNull != "true") {
-        signAllPublications()
-    }
+    signAllPublications()
 
     coordinates(
         groupId = group.toString(),

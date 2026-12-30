@@ -302,9 +302,7 @@ tasks.named<Copy>("processResources") {
 
 mavenPublishing {
     publishToMavenCentral(automaticRelease = true)
-    if (providers.gradleProperty("skipSigning").orNull != "true") {
-        signAllPublications()
-    }
+    signAllPublications()
     coordinates(
         groupId = rootProject.group.toString(),
         artifactId = "sqlite-kmp-jni-jvm-$classifier",

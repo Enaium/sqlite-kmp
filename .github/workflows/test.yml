@@ -22,9 +22,8 @@ name: Test
 #   Windows x64 -> the windows-x86_64 JNI artifact (native MinGW build) and
 #                  JVM tests
 #
-# Maven Local test publications are unsigned (`-PskipSigning=true`) so this
-# workflow runs without signing secrets; signed release publishing is covered
-# by publish.yml.
+# Every publish step signs with the repository's PGP key, exactly like the
+# release workflow, so test runs exercise the signing configuration too.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -53,10 +52,17 @@ jobs:
         run: |
           command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || brew install mingw-w64
 
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
       - name: Publish metadata, JVM, Apple and cross Linux/mingw klibs and JNI to Maven Local
         run: >
           ./gradlew --no-daemon --stacktrace
-          -PskipSigning=true
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
           :sqlite-kmp:publishKotlinMultiplatformPublicationToMavenLocal
           :sqlite-kmp:publishJvmPublicationToMavenLocal
           :sqlite-kmp:publishMacosArm64PublicationToMavenLocal
@@ -80,7 +86,7 @@ jobs:
           :jni-jvm-linux-aarch64:publishToMavenLocal
           :jni-jvm-windows-x86_64:publishToMavenLocal
 
-      - name: Verify Maven Local artifacts
+      - name: Verify Maven Local artifacts and signatures
         run: |
           set -euo pipefail
           REPO="$HOME/.m2/repository/cn/enaium/sqlite"
@@ -109,7 +115,15 @@ jobs:
             CINTEROP_KLIB=$(find "$REPO/sqlite-kmp-$target" -name '*cinterop-sqlite3.klib' -print -quit)
             unzip -l "$CINTEROP_KLIB" | grep -q 'included/libsqlite3.a'
           done
-          echo "OK: macOS artifacts verified"
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: macOS artifacts and signatures verified"
 
       - name: Run JVM tests
         run: ./gradlew --no-daemon :sqlite-kmp:jvmTest
@@ -142,17 +156,24 @@ jobs:
         with:
           validate-wrappers: false
 
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
       - name: Publish Linux and mingw klibs + Linux JNI to Maven Local
         run: >
           ./gradlew --no-daemon --stacktrace
-          -PskipSigning=true
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
           :sqlite-kmp:publishLinuxX64PublicationToMavenLocal
           :sqlite-kmp:publishLinuxArm64PublicationToMavenLocal
           :sqlite-kmp:publishMingwX64PublicationToMavenLocal
           :jni-jvm-linux-x86_64:publishToMavenLocal
           :jni-jvm-linux-aarch64:publishToMavenLocal
 
-      - name: Verify Maven Local artifacts
+      - name: Verify Maven Local artifacts and signatures
         run: |
           set -euo pipefail
           REPO="$HOME/.m2/repository/cn/enaium/sqlite"
@@ -169,7 +190,15 @@ jobs:
             CINTEROP_KLIB=$(find "$REPO/sqlite-kmp-$target" -name '*cinterop-sqlite3.klib' -print -quit)
             unzip -l "$CINTEROP_KLIB" | grep -q 'included/libsqlite3.a'
           done
-          echo "OK: Linux artifacts verified"
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: Linux artifacts and signatures verified"
 
       - name: Run JVM tests
         run: ./gradlew --no-daemon :sqlite-kmp:jvmTest
@@ -199,10 +228,17 @@ jobs:
         with:
           validate-wrappers: false
 
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
       - name: Publish androidNative klibs and the Android JNI AAR to Maven Local
         run: >
           ./gradlew --no-daemon --stacktrace
-          -PskipSigning=true
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
           :sqlite-kmp:publishAndroidNativeArm64PublicationToMavenLocal
           :sqlite-kmp:publishAndroidNativeArm32PublicationToMavenLocal
           :sqlite-kmp:publishAndroidNativeX64PublicationToMavenLocal
@@ -211,7 +247,7 @@ jobs:
           :android-jvm:publishToMavenLocal
           --continue
 
-      - name: Verify Android artifacts
+      - name: Verify Android artifacts and signatures
         run: |
           set -euo pipefail
           REPO="$HOME/.m2/repository/cn/enaium/sqlite"
@@ -229,7 +265,15 @@ jobs:
             CINTEROP_KLIB=$(find "$REPO/sqlite-kmp-androidnative$abi" -name '*cinterop-sqlite3.klib' -print -quit)
             unzip -l "$CINTEROP_KLIB" | grep -q 'included/libsqlite3.a'
           done
-          echo "OK: Android artifacts verified"
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: Android artifacts and signatures verified"
 
   test-web:
     name: Test Web (js + wasmJs)
@@ -261,6 +305,11 @@ jobs:
         with:
           validate-wrappers: false
 
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
       - name: Build the Emscripten SQLite module and stage the npm package
         run: >
           ./gradlew --no-daemon --stacktrace
@@ -271,11 +320,13 @@ jobs:
         run: >
           ./gradlew --no-daemon --stacktrace
           -Pwasm.emsdk="$HOME/emsdk"
-          -PskipSigning=true
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
           :sqlite-kmp:publishJsPublicationToMavenLocal
           :sqlite-kmp:publishWasmJsPublicationToMavenLocal
 
-      - name: Verify web artifacts and npm package
+      - name: Verify web artifacts, npm package and signatures
         run: |
           set -euo pipefail
           REPO="$HOME/.m2/repository/cn/enaium/sqlite"
@@ -286,7 +337,15 @@ jobs:
           for file in sqlite_kmp_glue.js sqlite_wasm.js sqlite_wasm.wasm package.json; do
             test -f "sqlite-kmp/build/npm/$file" || { echo "FAIL: missing npm package file $file"; exit 1; }
           done
-          echo "OK: web artifacts and npm package verified"
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: web artifacts, npm package and signatures verified"
 
       - name: Run Kotlin/JS tests
         run: >
@@ -343,14 +402,25 @@ jobs:
         with:
           validate-wrappers: false
 
+      - name: Decode signing key
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes(
+            "$env:RUNNER_TEMP\signing-key.gpg",
+            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
+          )
+          Get-Item "$env:RUNNER_TEMP\signing-key.gpg" | Select-Object Length
+
       - name: Publish windows JNI artifact to Maven Local
         shell: cmd
         run: >
           gradlew.bat --no-daemon --stacktrace
-          -PskipSigning=true
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}\signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
           :jni-jvm-windows-x86_64:publishToMavenLocal
 
-      - name: Verify Windows JNI artifact
+      - name: Verify Windows JNI artifact and signatures
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -369,7 +439,10 @@ jobs:
             $zip.Dispose()
           }
           if (-not $entry) { throw "sqlite_jni.dll missing from JNI jar" }
-          Write-Host "OK: Windows JNI artifact verified"
+          $unsigned = Get-ChildItem $repo -Recurse -File |
+            Where-Object { $_.Name -notlike "*.asc" -and $_.Name -notlike "maven-metadata*" -and -not (Test-Path ($_.FullName + ".asc")) }
+          if ($unsigned) { throw "Unsigned artifacts: $($unsigned.FullName -join ', ')" }
+          Write-Host "OK: Windows JNI artifact and signatures verified"
 
       - name: Run JVM tests
         run: ./gradlew --no-daemon --stacktrace :sqlite-kmp:jvmTest
