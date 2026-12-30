@@ -181,6 +181,10 @@ Implementation notes:
   `signing.secretKeyRingFile`, `signing.password`), read from
   `~/.gradle/gradle.properties` or passed with `-P`. Never print or commit
   secret values; never copy them into repository files.
+- `-PskipSigning=true` skips `signAllPublications()` in every publishing module
+  and produces unsigned Maven Local artifacts (no `.asc` files). The test
+  workflow uses it because repository signing secrets are not required for
+  tests; never pass it to release publishing.
 - Artifacts expected under `~/.m2/repository/cn/enaium/sqlite`:
   `sqlite-kmp`, `sqlite-kmp-jvm`, `sqlite-kmp-android`,
   `sqlite-kmp-android-jvm`, `sqlite-kmp-js`, `sqlite-kmp-wasm-js`, all Apple
@@ -189,8 +193,8 @@ Implementation notes:
   `sqlite-kmp-androidnative*` artifacts, and five
   `sqlite-kmp-jni-jvm-{os}-{arch}` artifacts.
 - Verification quick checks:
-  - every published file (except `*.asc` and `maven-metadata*`) has a `.asc`
-    containing `BEGIN PGP SIGNATURE`;
+  - for signed publications, every published file (except `*.asc` and
+    `maven-metadata*`) has a `.asc` containing `BEGIN PGP SIGNATURE`;
   - Linux JNI jars contain
     `cn/enaium/sqlite/native/linux-{x86_64,aarch64}/libsqlite_jni.so`, Windows
     JNI jar contains `cn/enaium/sqlite/native/windows-x86_64/sqlite_jni.dll`,
@@ -213,12 +217,13 @@ The npm package is published separately:
 
 - `.github/workflows/test.yml` (`workflow_dispatch`): jobs `test-macos` (builds
   Apple targets, cross-compiles Linux/mingw klibs + Linux/Windows JNI with
-  MinGW + K/N sysroot and publishes them to Maven Local, verifies artifacts and
-  signatures, runs JVM and macosArm64 tests), `test-linux` (native linuxX64,
-  cross linuxArm64/mingwX64, Linux JNI, JVM + linuxX64 tests), `test-android`
+  MinGW + K/N sysroot and publishes them to Maven Local, verifies artifacts,
+  runs JVM and macosArm64 tests), `test-linux` (native linuxX64, cross
+  linuxArm64/mingwX64, Linux JNI, JVM + linuxX64 tests), `test-android`
   (androidNative klibs + AAR), `test-web` (js/wasmJs + npm package + Node
-  tests), `test-windows` (native MinGW Windows JNI + JVM tests). All publish
-  steps sign with repository secrets.
+  tests), `test-windows` (native MinGW Windows JNI + JVM tests). All Maven
+  Local test publications are unsigned (`-PskipSigning=true`) so the workflow
+  needs no signing secrets; artifact contents are still verified.
 - `.github/workflows/publish.yml` (`workflow_dispatch`): release workflow
   publishing each group from its native host (`publish-macos`, `publish-linux`,
   `publish-android`, `publish-web`, `publish-windows`) to Maven Central with

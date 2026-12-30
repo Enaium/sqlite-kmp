@@ -220,7 +220,9 @@ androidComponents {
 
 mavenPublishing {
     publishToMavenCentral(automaticRelease = true)
-    signAllPublications()
+    if (providers.gradleProperty("skipSigning").orNull != "true") {
+        signAllPublications()
+    }
     coordinates(
         groupId = rootProject.group.toString(),
         artifactId = "sqlite-kmp-android-jvm",
