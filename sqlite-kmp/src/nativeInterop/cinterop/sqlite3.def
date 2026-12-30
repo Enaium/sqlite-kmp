@@ -1,0 +1,15 @@
+package = sqlite3
+headers = sqlite3.h sqlite_helpers.h
+compilerOpts = -DSQLITE_THREADSAFE=1 -DSQLITE_ENABLE_COLUMN_METADATA -DSQLITE_ENABLE_FTS5 -DSQLITE_ENABLE_RTREE -DSQLITE_ENABLE_MATH_FUNCTIONS
+
+# Platform linker options baked into the klib. SQLite's unix VFS uses dlopen
+# (loadable extensions), pthreads and libm; Windows needs kernel32.
+linkerOpts.linux = -lm -ldl -lpthread
+linkerOpts.osx = -lpthread
+linkerOpts.ios = -lpthread
+linkerOpts.tvos = -lpthread
+linkerOpts.watchos = -lpthread
+linkerOpts.mingw = -lkernel32
+# Android: compiler-rt builtins merged into libsqlite3.a can overlap with
+# K/N's bundled runtime; let duplicate definitions resolve.
+linkerOpts.android = -ldl -lm -Wl,--allow-multiple-definition

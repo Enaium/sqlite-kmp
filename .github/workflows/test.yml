@@ -1,0 +1,448 @@
+name: Test
+
+"on":
+  workflow_dispatch:
+
+# Builds, tests and publishes every platform to Maven Local from the runner
+# that can build it:
+#
+#   macOS arm64 -> :sqlite-kmp metadata + jvm + all Apple target klibs (with
+#                  the embedded SQLite static library) + cross-compiled
+#                  linuxX64/linuxArm64/mingwX64 klibs, all five JNI artifacts
+#                  (Linux/Windows JNI are cross-compiled with K/N's LLVM +
+#                  Linux sysroot and MinGW), JVM + macosArm64 tests
+#   Linux x64   -> linuxX64/linuxArm64/mingwX64 klibs (with the embedded
+#                  static library; the latter two are cross-compiled) and the
+#                  linux JNI artifacts, JVM + linuxX64 tests
+#   Android     -> the four androidNative klibs (NDK) and the
+#                  sqlite-kmp-android-jvm AAR (all four ABIs)
+#   Web         -> js + wasmJs klibs, the Emscripten SQLite module, the
+#                  @enaium/sqlite-kmp npm package and Node tests for both web
+#                  targets
+#   Windows x64 -> the windows-x86_64 JNI artifact (native MinGW build) and
+#                  JVM tests
+#
+# Every publish step signs with the repository's PGP key, exactly like the
+# release workflow, so test runs exercise the signing configuration too.
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-macos:
+    name: Test macOS ARM64
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Install MinGW cross toolchain
+        run: |
+          command -v x86_64-w64-mingw32-gcc >/dev/null 2>&1 || brew install mingw-w64
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish metadata, JVM, Apple and cross Linux/mingw klibs and JNI to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishKotlinMultiplatformPublicationToMavenLocal
+          :sqlite-kmp:publishJvmPublicationToMavenLocal
+          :sqlite-kmp:publishMacosArm64PublicationToMavenLocal
+          :sqlite-kmp:publishMacosX64PublicationToMavenLocal
+          :sqlite-kmp:publishIosArm64PublicationToMavenLocal
+          :sqlite-kmp:publishIosX64PublicationToMavenLocal
+          :sqlite-kmp:publishIosSimulatorArm64PublicationToMavenLocal
+          :sqlite-kmp:publishTvosArm64PublicationToMavenLocal
+          :sqlite-kmp:publishTvosX64PublicationToMavenLocal
+          :sqlite-kmp:publishTvosSimulatorArm64PublicationToMavenLocal
+          :sqlite-kmp:publishWatchosArm64PublicationToMavenLocal
+          :sqlite-kmp:publishWatchosDeviceArm64PublicationToMavenLocal
+          :sqlite-kmp:publishWatchosX64PublicationToMavenLocal
+          :sqlite-kmp:publishWatchosSimulatorArm64PublicationToMavenLocal
+          :sqlite-kmp:publishLinuxX64PublicationToMavenLocal
+          :sqlite-kmp:publishLinuxArm64PublicationToMavenLocal
+          :sqlite-kmp:publishMingwX64PublicationToMavenLocal
+          :jni-jvm-darwin-aarch64:publishToMavenLocal
+          :jni-jvm-darwin-x86_64:publishToMavenLocal
+          :jni-jvm-linux-x86_64:publishToMavenLocal
+          :jni-jvm-linux-aarch64:publishToMavenLocal
+          :jni-jvm-windows-x86_64:publishToMavenLocal
+
+      - name: Verify Maven Local artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/sqlite"
+          for artifact in \
+            sqlite-kmp sqlite-kmp-jvm \
+            sqlite-kmp-macosarm64 sqlite-kmp-macosx64 \
+            sqlite-kmp-iosarm64 sqlite-kmp-iosx64 sqlite-kmp-iossimulatorarm64 \
+            sqlite-kmp-tvosarm64 sqlite-kmp-tvosx64 sqlite-kmp-tvossimulatorarm64 \
+            sqlite-kmp-watchosarm64 sqlite-kmp-watchosdevicearm64 \
+            sqlite-kmp-watchosx64 sqlite-kmp-watchossimulatorarm64 \
+            sqlite-kmp-linuxx64 sqlite-kmp-linuxarm64 sqlite-kmp-mingwx64 \
+            sqlite-kmp-jni-jvm-darwin-aarch64 sqlite-kmp-jni-jvm-darwin-x86_64 \
+            sqlite-kmp-jni-jvm-linux-x86_64 sqlite-kmp-jni-jvm-linux-aarch64 \
+            sqlite-kmp-jni-jvm-windows-x86_64; do
+            test -d "$REPO/$artifact" || { echo "FAIL: missing $artifact"; exit 1; }
+          done
+          JNI_JAR=$(find "$REPO/sqlite-kmp-jni-jvm-darwin-aarch64" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+          unzip -l "$JNI_JAR" | grep -q 'cn/enaium/sqlite/native/darwin-aarch64/libsqlite_jni.dylib'
+          for classifier in linux-x86_64 linux-aarch64; do
+            JNI_JAR=$(find "$REPO/sqlite-kmp-jni-jvm-$classifier" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+            unzip -l "$JNI_JAR" | grep -q "cn/enaium/sqlite/native/$classifier/libsqlite_jni.so"
+          done
+          WINDOWS_JNI_JAR=$(find "$REPO/sqlite-kmp-jni-jvm-windows-x86_64" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+          unzip -l "$WINDOWS_JNI_JAR" | grep -q 'cn/enaium/sqlite/native/windows-x86_64/sqlite_jni.dll'
+          for target in macosarm64 linuxx64 linuxarm64 mingwx64; do
+            CINTEROP_KLIB=$(find "$REPO/sqlite-kmp-$target" -name '*cinterop-sqlite3.klib' -print -quit)
+            unzip -l "$CINTEROP_KLIB" | grep -q 'included/libsqlite3.a'
+          done
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: macOS artifacts and signatures verified"
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon :sqlite-kmp:jvmTest
+
+      - name: Run native tests (macosArm64)
+        run: ./gradlew --no-daemon :sqlite-kmp:macosArm64Test
+
+  test-linux:
+    name: Test Linux x64
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install cross toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish Linux and mingw klibs + Linux JNI to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishLinuxX64PublicationToMavenLocal
+          :sqlite-kmp:publishLinuxArm64PublicationToMavenLocal
+          :sqlite-kmp:publishMingwX64PublicationToMavenLocal
+          :jni-jvm-linux-x86_64:publishToMavenLocal
+          :jni-jvm-linux-aarch64:publishToMavenLocal
+
+      - name: Verify Maven Local artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/sqlite"
+          for artifact in \
+            sqlite-kmp-linuxx64 sqlite-kmp-linuxarm64 sqlite-kmp-mingwx64 \
+            sqlite-kmp-jni-jvm-linux-x86_64 sqlite-kmp-jni-jvm-linux-aarch64; do
+            test -d "$REPO/$artifact" || { echo "FAIL: missing $artifact"; exit 1; }
+          done
+          for classifier in linux-x86_64 linux-aarch64; do
+            JNI_JAR=$(find "$REPO/sqlite-kmp-jni-jvm-$classifier" -name '*.jar' ! -name '*-sources.jar' ! -name '*-javadoc.jar' -print -quit)
+            unzip -l "$JNI_JAR" | grep -q "cn/enaium/sqlite/native/$classifier/libsqlite_jni.so"
+          done
+          for target in linuxx64 linuxarm64 mingwx64; do
+            CINTEROP_KLIB=$(find "$REPO/sqlite-kmp-$target" -name '*cinterop-sqlite3.klib' -print -quit)
+            unzip -l "$CINTEROP_KLIB" | grep -q 'included/libsqlite3.a'
+          done
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: Linux artifacts and signatures verified"
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon :sqlite-kmp:jvmTest
+
+      - name: Run native tests (linuxX64)
+        run: ./gradlew --no-daemon :sqlite-kmp:linuxX64Test
+
+  test-android:
+    name: Test Android (androidNative + AAR)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android NDK
+        run: |
+          yes | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.0.12077973" "platforms;android-36" >/dev/null
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish androidNative klibs and the Android JNI AAR to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishAndroidNativeArm64PublicationToMavenLocal
+          :sqlite-kmp:publishAndroidNativeArm32PublicationToMavenLocal
+          :sqlite-kmp:publishAndroidNativeX64PublicationToMavenLocal
+          :sqlite-kmp:publishAndroidNativeX86PublicationToMavenLocal
+          :sqlite-kmp:publishAndroidPublicationToMavenLocal
+          :android-jvm:publishToMavenLocal
+          --continue
+
+      - name: Verify Android artifacts and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/sqlite"
+          for artifact in \
+            sqlite-kmp-android sqlite-kmp-android-jvm \
+            sqlite-kmp-androidnativearm64 sqlite-kmp-androidnativearm32 \
+            sqlite-kmp-androidnativex64 sqlite-kmp-androidnativex86; do
+            test -d "$REPO/$artifact" || { echo "FAIL: missing $artifact"; exit 1; }
+          done
+          AAR=$(find "$REPO/sqlite-kmp-android-jvm" -name '*.aar' -print -quit)
+          for abi in arm64-v8a armeabi-v7a x86_64 x86; do
+            unzip -l "$AAR" | grep -q "jni/$abi/libsqlite_jni.so" || { echo "FAIL: missing $abi in AAR"; exit 1; }
+          done
+          for abi in arm64 arm32 x64 x86; do
+            CINTEROP_KLIB=$(find "$REPO/sqlite-kmp-androidnative$abi" -name '*cinterop-sqlite3.klib' -print -quit)
+            unzip -l "$CINTEROP_KLIB" | grep -q 'included/libsqlite3.a'
+          done
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: Android artifacts and signatures verified"
+
+  test-web:
+    name: Test Web (js + wasmJs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Configure Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install Emscripten SDK
+        run: |
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install latest
+          "$HOME/emsdk/emsdk" activate latest
+          "$HOME/emsdk/emsdk" construct_env
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Build the Emscripten SQLite module and stage the npm package
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Pwasm.emsdk="$HOME/emsdk"
+          :sqlite-kmp:assembleWebNpm
+
+      - name: Publish js + wasmJs klibs to Maven Local
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Pwasm.emsdk="$HOME/emsdk"
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishJsPublicationToMavenLocal
+          :sqlite-kmp:publishWasmJsPublicationToMavenLocal
+
+      - name: Verify web artifacts, npm package and signatures
+        run: |
+          set -euo pipefail
+          REPO="$HOME/.m2/repository/cn/enaium/sqlite"
+          for artifact in sqlite-kmp-js sqlite-kmp-wasm-js; do
+            test -d "$REPO/$artifact" || { echo "FAIL: missing $artifact"; exit 1; }
+            test -n "$(find "$REPO/$artifact" -name '*.klib' -print -quit)" || { echo "FAIL: no klib in $artifact"; exit 1; }
+          done
+          for file in sqlite_kmp_glue.js sqlite_wasm.js sqlite_wasm.wasm package.json; do
+            test -f "sqlite-kmp/build/npm/$file" || { echo "FAIL: missing npm package file $file"; exit 1; }
+          done
+          missing=0
+          while IFS= read -r file; do
+            if [ ! -f "$file.asc" ] || ! grep -q 'BEGIN PGP SIGNATURE' "$file.asc"; then
+              echo "FAIL: missing/invalid signature for $file"
+              missing=1
+            fi
+          done < <(find "$REPO" -type f ! -name '*.asc' ! -name 'maven-metadata*')
+          test "$missing" -eq 0
+          echo "OK: web artifacts, npm package and signatures verified"
+
+      - name: Run Kotlin/JS tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Pwasm.emsdk="$HOME/emsdk"
+          :sqlite-kmp:jsNodeTest
+
+      - name: Run Kotlin/Wasm tests
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Pwasm.emsdk="$HOME/emsdk"
+          :sqlite-kmp:wasmJsNodeTest
+
+  test-windows:
+    name: Test Windows x64
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install CMake
+        shell: pwsh
+        run: |
+          choco install cmake -y --no-progress
+          echo "C:\Program Files\CMake\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install MinGW
+        shell: pwsh
+        run: |
+          choco install mingw -y --no-progress
+          # The Chocolatey MinGW layout moved between releases; add whichever
+          # toolchain directory exists so the DLL runtime (and gcc for Gradle's
+          # CMake configure) is on PATH for later steps.
+          foreach ($dir in @(
+            "C:\ProgramData\mingw64\mingw64\bin",
+            "C:\ProgramData\mingw64\mingw32\bin",
+            "C:\ProgramData\chocolatey\lib\mingw\tools\install\bin",
+            "C:\mingw64\bin"
+          )) {
+            if (Test-Path $dir) {
+              Write-Host "Adding $dir to PATH"
+              echo $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes(
+            "$env:RUNNER_TEMP\signing-key.gpg",
+            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
+          )
+          Get-Item "$env:RUNNER_TEMP\signing-key.gpg" | Select-Object Length
+
+      - name: Publish windows JNI artifact to Maven Local
+        shell: cmd
+        run: >
+          gradlew.bat --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}\signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :jni-jvm-windows-x86_64:publishToMavenLocal
+
+      - name: Verify Windows JNI artifact and signatures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $repo = Join-Path $env:USERPROFILE ".m2\repository\cn\enaium\sqlite"
+          $artifactDir = Join-Path $repo "sqlite-kmp-jni-jvm-windows-x86_64"
+          if (-not (Test-Path $artifactDir)) { throw "missing sqlite-kmp-jni-jvm-windows-x86_64" }
+          $jar = Get-ChildItem $artifactDir -Recurse -Filter "*.jar" |
+            Where-Object { $_.Name -notmatch "-(sources|javadoc)\.jar$" } |
+            Select-Object -First 1
+          if (-not $jar) { throw "JNI jar missing" }
+          Add-Type -AssemblyName System.IO.Compression.FileSystem
+          $zip = [IO.Compression.ZipFile]::OpenRead($jar.FullName)
+          try {
+            $entry = $zip.Entries | Where-Object { $_.FullName -eq "cn/enaium/sqlite/native/windows-x86_64/sqlite_jni.dll" }
+          } finally {
+            $zip.Dispose()
+          }
+          if (-not $entry) { throw "sqlite_jni.dll missing from JNI jar" }
+          $unsigned = Get-ChildItem $repo -Recurse -File |
+            Where-Object { $_.Name -notlike "*.asc" -and $_.Name -notlike "maven-metadata*" -and -not (Test-Path ($_.FullName + ".asc")) }
+          if ($unsigned) { throw "Unsigned artifacts: $($unsigned.FullName -join ', ')" }
+          Write-Host "OK: Windows JNI artifact and signatures verified"
+
+      - name: Run JVM tests
+        run: ./gradlew --no-daemon --stacktrace :sqlite-kmp:jvmTest

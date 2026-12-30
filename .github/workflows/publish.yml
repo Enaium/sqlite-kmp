@@ -1,0 +1,283 @@
+name: Publish
+
+"on":
+  workflow_dispatch:
+
+# Publishes every artifact to Maven Central from the runner that can build it.
+# Maven Central coordinates are immutable, so each publication is produced by
+# exactly one runner:
+#
+#   macos-latest   -> :sqlite-kmp metadata + jvm + all Apple target klibs
+#                     (macos/ios/tvos/watchos, each with the embedded SQLite
+#                     static library built on this runner) + the
+#                     sqlite-kmp-jni-jvm-darwin-{aarch64,x86_64} artifacts
+#   ubuntu-latest  -> :sqlite-kmp linuxX64 + linuxArm64 + mingwX64 klibs (with
+#                     the embedded static library; the latter two are
+#                     cross-compiled) + sqlite-kmp-jni-jvm-linux-{x86_64,aarch64}
+#   ubuntu-latest  -> :sqlite-kmp androidNative klibs (arm64/arm32/x64/x86,
+#                     with the Android NDK) + the :sqlite-kmp android
+#                     publication + sqlite-kmp-android-jvm AAR
+#   ubuntu-latest  -> :sqlite-kmp js + wasmJs klibs (the Emscripten module
+#                     and JS glue ship separately as the @enaium/sqlite-kmp
+#                     npm package; publish it with
+#                     `./gradlew :sqlite-kmp:publishWebNpm -Pnpm.publish.key=...`)
+#   windows-latest -> sqlite-kmp-jni-jvm-windows-x86_64 (native MinGW build)
+#
+# The kotlinMultiplatform metadata module (published from macOS) redirects to
+# the per-target klib modules, so all of them are published together.
+#
+# Trigger: run manually via the Actions tab. The published version is the one
+# in build.gradle.kts (allprojects.version = 1.0.0-fixed.3.55.0).
+#
+# Required repository secrets (Settings -> Secrets and variables -> Actions):
+#   MAVEN_CENTRAL_USERNAME   Sonatype Central Portal user-token username
+#   MAVEN_CENTRAL_PASSWORD   Sonatype Central Portal user-token password
+#   SIGNING_KEY              base64-encoded PGP secret key ring (.gpg, binary)
+#   SIGNING_KEY_ID           8-hex-digit key id (without the 0x prefix)
+#   SIGNING_PASSWORD         Passphrase of the signing key
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish-macos:
+    name: Publish macOS (metadata + jvm + Apple klibs + darwin JNI)
+    runs-on: macos-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish metadata, JVM, Apple klibs and darwin JNI artifacts
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishKotlinMultiplatformPublicationToMavenCentralRepository
+          :sqlite-kmp:publishJvmPublicationToMavenCentralRepository
+          :sqlite-kmp:publishMacosArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishMacosX64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishIosArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishIosX64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishIosSimulatorArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishTvosArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishTvosX64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishTvosSimulatorArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishWatchosArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishWatchosDeviceArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishWatchosX64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishWatchosSimulatorArm64PublicationToMavenCentralRepository
+          :jni-jvm-darwin-aarch64:publishMavenPublicationToMavenCentralRepository
+          :jni-jvm-darwin-x86_64:publishMavenPublicationToMavenCentralRepository
+          --continue
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-linux:
+    name: Publish Linux (linuxX64/linuxArm64/mingwX64 klibs + Linux JNI)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install cross toolchains
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            gcc-mingw-w64-x86-64 g++-mingw-w64-x86-64 \
+            gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish linuxX64/linuxArm64/mingwX64 klibs and Linux JNI artifacts
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishLinuxX64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishLinuxArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishMingwX64PublicationToMavenCentralRepository
+          :jni-jvm-linux-x86_64:publishMavenPublicationToMavenCentralRepository
+          :jni-jvm-linux-aarch64:publishMavenPublicationToMavenCentralRepository
+          --continue
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-android:
+    name: Publish Android (androidNative klibs + android + android-jvm AAR)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install Android NDK
+        run: |
+          yes | ${ANDROID_SDK_ROOT}/cmdline-tools/latest/bin/sdkmanager --install "ndk;27.0.12077973" "platforms;android-36" >/dev/null
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish androidNative klibs, android publication and android-jvm AAR
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishAndroidNativeArm64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishAndroidNativeArm32PublicationToMavenCentralRepository
+          :sqlite-kmp:publishAndroidNativeX64PublicationToMavenCentralRepository
+          :sqlite-kmp:publishAndroidNativeX86PublicationToMavenCentralRepository
+          :sqlite-kmp:publishAndroidPublicationToMavenCentralRepository
+          :android-jvm:publishMavenPublicationToMavenCentralRepository
+          --continue
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-web:
+    name: Publish Web (js + wasmJs klibs)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        run: |
+          echo "${{ secrets.SIGNING_KEY }}" | tr -d ' \n' | base64 -d > "$RUNNER_TEMP/signing-key.gpg"
+          ls -la "$RUNNER_TEMP/signing-key.gpg"
+
+      - name: Publish js and wasmJs klibs
+        run: >
+          ./gradlew --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}/signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :sqlite-kmp:publishJsPublicationToMavenCentralRepository
+          :sqlite-kmp:publishWasmJsPublicationToMavenCentralRepository
+          --continue
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+
+  publish-windows:
+    name: Publish Windows (windows-x86_64 JNI artifact)
+    runs-on: windows-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Configure JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install CMake
+        shell: pwsh
+        run: |
+          choco install cmake -y --no-progress
+          echo "C:\Program Files\CMake\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Install MinGW
+        shell: pwsh
+        run: |
+          choco install mingw -y --no-progress
+          # The Chocolatey MinGW layout moved between releases; add whichever
+          # toolchain directory exists so the DLL runtime (and gcc for Gradle's
+          # CMake configure) is on PATH for later steps.
+          foreach ($dir in @(
+            "C:\ProgramData\mingw64\mingw64\bin",
+            "C:\ProgramData\mingw64\mingw32\bin",
+            "C:\ProgramData\chocolatey\lib\mingw\tools\install\bin",
+            "C:\mingw64\bin"
+          )) {
+            if (Test-Path $dir) {
+              Write-Host "Adding $dir to PATH"
+              echo $dir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            }
+          }
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6
+        with:
+          validate-wrappers: false
+
+      - name: Decode signing key
+        shell: pwsh
+        run: |
+          [IO.File]::WriteAllBytes(
+            "$env:RUNNER_TEMP\signing-key.gpg",
+            [Convert]::FromBase64String("${{ secrets.SIGNING_KEY }}")
+          )
+          Get-Item "$env:RUNNER_TEMP\signing-key.gpg" | Select-Object Length
+
+      - name: Publish the windows-x86_64 JNI artifact
+        shell: cmd
+        run: >
+          gradlew.bat --no-daemon --stacktrace
+          -Psigning.keyId="${{ secrets.SIGNING_KEY_ID }}"
+          -Psigning.secretKeyRingFile="${{ runner.temp }}\signing-key.gpg"
+          -Psigning.password="${{ secrets.SIGNING_PASSWORD }}"
+          :jni-jvm-windows-x86_64:publishMavenPublicationToMavenCentralRepository
+          --continue
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
